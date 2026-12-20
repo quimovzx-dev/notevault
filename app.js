@@ -382,6 +382,7 @@ const state = {
   profile: null,
   cloudError: '',
   editingProfile: false,
+  authMode: 'signin',
   admin: null
 };
 
@@ -949,6 +950,118 @@ function wireProfileForm() {
   if (cancel) cancel.addEventListener('click', () => { state.editingProfile = false; renderAccount(); });
 }
 
+function friendlyAuthError(msg) {
+  const m = String(msg || '').toLowerCase();
+  if (m.indexOf('invalid login') >= 0) return 'wrong email or password';
+  if (m.indexOf('already registered') >= 0 || m.indexOf('already been registered') >= 0) return 'that email already has an account, sign in instead';
+  if (m.indexOf('not confirmed') >= 0) return 'confirm your email first, the link is in your inbox';
+  if (m.indexOf('password') >= 0) return 'password needs at least 6 characters';
+  if (m.indexOf('rate limit') >= 0 || m.indexOf('too many') >= 0) return 'too many tries, wait a minute';
+  return msg || 'something went wrong, try again';
+}
+
+function authFormHTML() {
+  const signup = state.authMode === 'signup';
+  return `
+    <div class="auth-tabs">
+      <button type="button" class="auth-tab ${signup ? '' : 'is-active'}" data-auth="signin">SIGN IN</button>
+      <button type="button" class="auth-tab ${signup ? 'is-active' : ''}" data-auth="signup">CREATE ACCOUNT</button>
+    </div>
+    <label class="field-label" for="authEmail">email</label>
+    <input id="authEmail" class="tag-input" type="email" inputmode="email" autocomplete="email" autocapitalize="off" placeholder="you@gmail.com">
+    <label class="field-label" for="authPass" style="margin-top:12px">password</label>
+    <input id="authPass" class="tag-input" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" placeholder="${signup ? 'at least 6 characters' : 'your password'}">
+    <button type="button" class="log-btn small" id="authGo" style="margin-top:12px">${signup ? 'CREATE ACCOUNT' : 'SIGN IN'}</button>
+    <div class="hint" id="authHint">${signup ? 'the address gets a confirmation email, then you can sign in' : 'your notes sync to this account'}</div>
+    <button type="button" class="link-btn" id="magicBtn">email me a sign-in link instead</button>`;
+}
+
+function wireAuthForm() {
+  $$('.auth-tab').forEach(t => t.addEventListener('click', () => {
+    state.authMode = t.dataset.auth;
+    renderAccount();
+  }));
+
+  const submit = async () => {
+    const email = $('#authEmail').value.trim();
+    const pass = $('#authPass').value;
+    const hint = $('#authHint');
+    const btn = $('#authGo');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      hint.textContent = 'that does not look like an email';
+      hint.classList.add('warn');
+      return;
+    }
+    if (pass.length < 6) {
+      hint.textContent = 'password needs at least 6 characters';
+      hint.classList.add('warn');
+      return;
+    }
+    btn.disabled = true;
+    hint.classList.remove('warn');
+    hint.textContent = state.authMode === 'signup' ? 'creating the account...' : 'signing in...';
+    try {
+      if (state.authMode === 'signup') {
+        const out = await Cloud.signUp(email, pass);
+        if (!out.session) {
+          state.authMode = 'signin';
+          hint.textContent = 'account created. confirm ' + email + ', then sign in';
+          btn.disabled = false;
+          return;
+        }
+      } else {
+        await Cloud.signInPassword(email, pass);
+      }
+      await afterSignIn();
+      toast('signed in');
+    } catch (e) {
+      hint.textContent = friendlyAuthError(e.message);
+      hint.classList.add('warn');
+      btn.disabled = false;
+    }
+  };
+
+  $('#authGo').addEventListener('click', submit);
+  $('#authPass').addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+
+  $('#magicBtn').addEventListener('click', async () => {
+    const email = $('#authEmail').value.trim();
+    const hint = $('#authHint');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      hint.textContent = 'type your email first, then tap this';
+      hint.classList.add('warn');
+      return;
+    }
+    hint.classList.remove('warn');
+    hint.textContent = 'sending the link...';
+    try {
+      await Cloud.sendMagicLink(email);
+      hint.textContent = 'link sent to ' + email + ', open it on this device';
+    } catch (e) {
+      hint.textContent = friendlyAuthError(e.message);
+      hint.classList.add('warn');
+    }
+  });
+}
+
+async function afterSignIn() {
+  state.cloudError = '';
+  try {
+    await Cloud.fetchUser();
+    state.profile = await Cloud.getProfile();
+    if (state.profile && state.profile.birth_year && !state.birthYear) {
+      state.birthYear = String(state.profile.birth_year);
+      await NoteStore.setMeta('birth_year', state.birthYear);
+    }
+    await Sync.pull();
+    await Sync.flush();
+  } catch (e) {
+    state.cloudError = e.message || 'sync failed';
+  }
+  updateStatus();
+  renderAccount();
+}
+
 function renderAccount() {
   const body = $('#accountBody');
   const sync = $('#syncBody');
@@ -971,35 +1084,12 @@ function renderAccount() {
 
   if (!Cloud.signedIn) {
     adminPanel.classList.add('hidden');
-    body.innerHTML = notice + `
-      <label class="field-label" for="signEmail">email</label>
-      <input id="signEmail" class="tag-input" type="email" inputmode="email" autocomplete="email" autocapitalize="off" placeholder="you@gmail.com">
-      <button type="button" class="log-btn small" id="signBtn" style="margin-top:10px">SEND SIGN-IN LINK</button>
-      <div class="hint" id="signHint">a one-time link, no password</div>`;
+    body.innerHTML = notice + authFormHTML();
     sync.innerHTML = `
       <div class="acct-row"><span>mode</span><b>local only</b></div>
       <div class="acct-row"><span>notes on this device</span><b>${state.notes.length}</b></div>
-      <div class="hint">nothing leaves this browser until you sign in.</div>`;
-    $('#signBtn').addEventListener('click', async () => {
-      const email = $('#signEmail').value.trim();
-      const hint = $('#signHint');
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-        hint.textContent = 'that does not look like an email';
-        hint.classList.add('warn');
-        return;
-      }
-      $('#signBtn').disabled = true;
-      hint.classList.remove('warn');
-      hint.textContent = 'sending the link...';
-      try {
-        await Cloud.sendMagicLink(email);
-        hint.textContent = 'link sent to ' + email + ' · open it on this device';
-      } catch (e) {
-        hint.textContent = 'could not send it: ' + (e.message || 'try again');
-        hint.classList.add('warn');
-      }
-      $('#signBtn').disabled = false;
-    });
+      <div class="hint">sign in and these notes move to your account. nothing is sent until you do.</div>`;
+    wireAuthForm();
     return;
   }
 
