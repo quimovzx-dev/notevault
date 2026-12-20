@@ -3,19 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#050505">
+<meta name="theme-color" content="#efe6cf">
 <meta name="description" content="Note Vault - log currency notes by serial, grade their rarity, keep the ledger.">
 <title>Note Vault</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div class="scanlines" aria-hidden="true"></div>
-<div class="vignette" aria-hidden="true"></div>
+<div class="aged" aria-hidden="true"></div>
+<div class="thread" aria-hidden="true"></div>
 
 <div class="app">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">▚</span>
+      <span class="brand-mark">❖</span>
       <span class="brand-name">NOTE<span class="accent">VAULT</span></span>
     </div>
     <div class="status" id="statusLine">ledger · local</div>
@@ -59,6 +59,7 @@
     <div class="result hidden" id="resultPanel" aria-live="polite"></div>
 
     <div class="today" id="todayLine"></div>
+    <div class="notice-line" id="logNotice"></div>
   </main>
 
   <!-- ============ VAULT ============ -->
@@ -104,16 +105,54 @@
       <div class="panel-label"><span class="idx">03</span> about</div>
       <div class="about">
         <div><span>app</span><b>Note Vault v1</b></div>
-        <div><span>storage</span><b>IndexedDB · local</b></div>
-        <div><span>sync</span><b>off</b></div>
+        <div><span>storage</span><b id="aboutStorage">IndexedDB · local</b></div>
+        <div><span>sync</span><b id="aboutSync">off</b></div>
         <div><span>crossed paths</span><b>reserved</b></div>
       </div>
     </div>
   </main>
 
+
+  <!-- ============ ACCOUNT ============ -->
+  <main class="screen hidden" id="screen-account">
+    <div class="panel">
+      <div class="panel-label"><span class="idx">01</span> account</div>
+      <div id="accountBody"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-label"><span class="idx">02</span> sync</div>
+      <div id="syncBody"></div>
+    </div>
+
+    <div class="panel hidden" id="adminPanel">
+      <div class="panel-label"><span class="idx">03</span> owner access</div>
+      <div class="hint" style="margin-top:0;margin-bottom:9px">you are the vault owner. every account and every note is visible to you.</div>
+      <button type="button" class="ghost-btn" id="adminBtn">OPEN ADMIN VIEW</button>
+    </div>
+  </main>
+
+  <!-- ============ ADMIN ============ -->
+  <main class="screen hidden" id="screen-admin">
+    <div class="panel">
+      <div class="panel-label"><span class="idx">A</span> accounts <span class="opt" id="adminUserCount"></span></div>
+      <div id="adminUsers"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-label"><span class="idx">B</span> all notes <span class="opt" id="adminNoteCount"></span></div>
+      <label class="field-label" for="adminFilter">filter by account</label>
+      <select id="adminFilter" class="tag-input"></select>
+      <div class="ledger" id="adminNotes"></div>
+    </div>
+
+    <button type="button" class="ghost-btn" id="adminBack">BACK TO ACCOUNT</button>
+  </main>
+
   <nav class="tabbar" id="tabbar">
     <button type="button" class="tab is-active" data-tab="log"><span class="tab-glyph">▸</span>LOG</button>
     <button type="button" class="tab" data-tab="vault"><span class="tab-glyph">▤</span>VAULT</button>
+    <button type="button" class="tab" data-tab="account"><span class="tab-glyph">◉</span>ACCOUNT</button>
     <button type="button" class="tab" data-tab="settings"><span class="tab-glyph">⚙</span>SETTINGS</button>
   </nav>
 </div>
@@ -136,6 +175,8 @@
   </div>
 </div>
 
+<script src="config.js"></script>
+<script src="cloud.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
