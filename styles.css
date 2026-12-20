@@ -440,6 +440,21 @@ body::before{
 .admin-note .an-l{font-size:13px;font-weight:700;color:var(--ink)}
 select.tag-input{appearance:none;background-image:none;font-size:12px;margin-bottom:10px}
 
+/* ---------- auth form ---------- */
+.auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px}
+.auth-tab{
+  appearance:none;cursor:pointer;background:var(--paper-3);color:var(--ink-2);
+  border:1px solid var(--rule);border-radius:2px;padding:9px 4px;
+  font-family:var(--serif);font-size:9.5px;letter-spacing:.16em;font-weight:700;
+  text-transform:uppercase;
+}
+.auth-tab.is-active{background:var(--ink);border-color:var(--ink);color:var(--paper-3)}
+.link-btn{
+  display:block;width:100%;margin-top:10px;appearance:none;background:none;border:0;
+  color:var(--ink-2);font-family:var(--serif);font-size:11px;font-style:italic;
+  text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:4px 0;
+}
+
 /* ---------- print report ---------- */
 #printSheet{display:none}
 
