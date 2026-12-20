@@ -81,6 +81,9 @@ const NoteStore = {
     await this._run('notes', 'readwrite', s => s.clear());
     await this._run('meta', 'readwrite', s => s.clear());
   },
+  async clearNotes() {
+    await this._run('notes', 'readwrite', s => s.clear());
+  },
   async getMeta(k, fallback) {
     const row = await this._run('meta', 'readonly', s => ({ __req: s.get(k) }));
     return row ? row.v : fallback;
@@ -1048,6 +1051,15 @@ async function afterSignIn() {
   state.cloudError = '';
   try {
     await Cloud.fetchUser();
+    const uid = Cloud.userId;
+    const owner = await NoteStore.getMeta('owner', '');
+    if (owner && owner !== uid) {
+      // a different account on this device: its cache must not be shown to them
+      await NoteStore.clearNotes();
+      state.notes = [];
+      $('#resultPanel').classList.add('hidden');
+    }
+    await NoteStore.setMeta('owner', uid);
     state.profile = await Cloud.getProfile();
     if (state.profile && state.profile.birth_year && !state.birthYear) {
       state.birthYear = String(state.profile.birth_year);
@@ -1115,6 +1127,8 @@ function renderAccount() {
       await Cloud.signOut();
       state.profile = null;
       state.admin = null;
+      state.notes = await NoteStore.all();
+      renderToday();
       updateStatus();
       renderAccount();
       toast('signed out, notes stay on this device');
