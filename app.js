@@ -885,12 +885,27 @@ function noteFromRow(row) {
   };
 }
 
+async function claimLocalCache() {
+  const uid = Cloud.userId;
+  if (!uid) return;
+  const owner = await NoteStore.getMeta('owner', '');
+  if (owner && owner !== uid) {
+    // a different account on this device: never show it the last account's notes
+    await NoteStore.clearNotes();
+    state.notes = [];
+    const panel = $('#resultPanel');
+    if (panel) panel.classList.add('hidden');
+  }
+  await NoteStore.setMeta('owner', uid);
+}
+
 async function bootCloud() {
   Cloud.loadSession();
   const fresh = Cloud.captureRedirect();
   if (!Cloud.configured || !Cloud.signedIn) { state.profile = null; return; }
   try {
     await Cloud.fetchUser();
+    await claimLocalCache();
     state.profile = await Cloud.getProfile();
     if (state.profile && state.profile.birth_year && !state.birthYear) {
       state.birthYear = String(state.profile.birth_year);
@@ -1051,15 +1066,7 @@ async function afterSignIn() {
   state.cloudError = '';
   try {
     await Cloud.fetchUser();
-    const uid = Cloud.userId;
-    const owner = await NoteStore.getMeta('owner', '');
-    if (owner && owner !== uid) {
-      // a different account on this device: its cache must not be shown to them
-      await NoteStore.clearNotes();
-      state.notes = [];
-      $('#resultPanel').classList.add('hidden');
-    }
-    await NoteStore.setMeta('owner', uid);
+    await claimLocalCache();
     state.profile = await Cloud.getProfile();
     if (state.profile && state.profile.birth_year && !state.birthYear) {
       state.birthYear = String(state.profile.birth_year);
