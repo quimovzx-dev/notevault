@@ -386,6 +386,7 @@ const state = {
   cloudError: '',
   editingProfile: false,
   authMode: 'signin',
+  isOwner: false,
   admin: null
 };
 
@@ -907,6 +908,7 @@ async function bootCloud() {
     await Cloud.fetchUser();
     await claimLocalCache();
     state.profile = await Cloud.getProfile();
+    state.isOwner = await Cloud.amIOwner();
     if (state.profile && state.profile.birth_year && !state.birthYear) {
       state.birthYear = String(state.profile.birth_year);
       await NoteStore.setMeta('birth_year', state.birthYear);
@@ -1068,6 +1070,7 @@ async function afterSignIn() {
     await Cloud.fetchUser();
     await claimLocalCache();
     state.profile = await Cloud.getProfile();
+    state.isOwner = await Cloud.amIOwner();
     if (state.profile && state.profile.birth_year && !state.birthYear) {
       state.birthYear = String(state.profile.birth_year);
       await NoteStore.setMeta('birth_year', state.birthYear);
@@ -1114,7 +1117,7 @@ function renderAccount() {
 
   const p = state.profile || {};
   const complete = !!(p.display_name && p.city);
-  adminPanel.classList.toggle('hidden', !p.is_admin);
+  adminPanel.classList.toggle('hidden', !state.isOwner);
 
   if (!complete || state.editingProfile) {
     body.innerHTML = notice + `
@@ -1134,6 +1137,7 @@ function renderAccount() {
       await Cloud.signOut();
       state.profile = null;
       state.admin = null;
+      state.isOwner = false;
       state.notes = await NoteStore.all();
       renderToday();
       updateStatus();
@@ -1170,7 +1174,7 @@ async function renderAdmin() {
   const users = $('#adminUsers');
   const notes = $('#adminNotes');
   const filter = $('#adminFilter');
-  const allowed = !!(state.profile && state.profile.is_admin);
+  const allowed = !!state.isOwner;
 
   if (!allowed) {
     $('#adminUserCount').textContent = '';
@@ -1203,7 +1207,7 @@ async function renderAdmin() {
 
   users.innerHTML = profiles.length ? profiles.map(p => `
     <div class="admin-user">
-      <span class="au-name">${escapeHtml(p.display_name || 'no name yet')}${p.is_admin ? '<span class="au-tag">owner</span>' : ''}</span>
+      <span class="au-name">${escapeHtml(p.display_name || 'no name yet')}${p.email && String(p.email).toLowerCase() === String(Cloud.email || '').toLowerCase() ? '<span class="au-tag">owner</span>' : ''}</span>
       <span class="au-meta">${escapeHtml(p.email || '')} · ${p.city ? escapeHtml(p.city) : 'no city'} · ${counts[p.id] || 0} note${(counts[p.id] || 0) === 1 ? '' : 's'}</span>
     </div>`).join('') : '<div class="empty">no accounts yet.</div>';
   $('#adminUserCount').textContent = profiles.length + ' total';
