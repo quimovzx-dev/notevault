@@ -10,7 +10,7 @@
 
 const NV_CONFIG = {
   SUPABASE_URL: 'https://zuvaohlbqjjkueyehsky.supabase.co',
-  SUPABASE_ANON_KEY: '',            // <-- paste the anon public key here
+  SUPABASE_ANON_KEY: 'sb_publishable_tjtDOqOn-P7rLD-2TLb_JQ_A-P7A-2z',
   AUTH_REDIRECT: '',                // blank = current page
   TABLES: { notes: 'notes', profiles: 'profiles' }
 };
