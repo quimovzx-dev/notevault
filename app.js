@@ -72,9 +72,9 @@ const NoteStore = {
       return { __req: r };
     }).then(rows => (rows || []).sort((a, b) => a.ts - b.ts));
   },
-  async put(note) {
+  async put(note, opts = {}) {
     await this._run('notes', 'readwrite', s => s.put(note));
-    Sync.enqueue(note);
+    if (opts.sync !== false) Sync.enqueue(note);
     return note;
   },
   async clear() {
@@ -105,23 +105,82 @@ const NoteStore = {
    every note carries sync_state + updated_at.
 */
 const Sync = {
-  enabled: false,
   queue: [],
+  busy: false,
+  get enabled() { return Cloud.configured && Cloud.signedIn; },
+
+  /* called by NoteStore.put for every note the user logs */
   enqueue(note) {
     if (!this.enabled) { note.sync_state = 'local'; return; }
+    note.sync_state = 'pending';
     this.queue.push(note);
     this.flush().catch(() => {});
   },
-  async flush() {
-    while (this.queue.length) {
-      const note = this.queue.shift();
-      await this.push(note);
-      note.sync_state = 'synced';
-    }
+
+  noteToRow(note, uid) {
+    return {
+      id: note.id,
+      user_id: uid,
+      serial: note.serial,
+      prefix: note.prefix || '',
+      number: note.number || '',
+      denomination: note.denomination,
+      direction: note.direction,
+      tag: note.tag || '',
+      grade: note.grade,
+      reason: note.reason,
+      seen_count: note.seen_count || 1,
+      client_logged_at: new Date(loggedAt(note)).toISOString()
+    };
   },
-  async push(/* note */) { throw new Error('Sync not configured'); },
-  async pull(/* since */) { return []; },
-  async status() { return this.enabled ? 'synced' : 'local'; }
+
+  /* push everything queued; a failed push leaves rows pending for next time */
+  async flush() {
+    if (!this.enabled || this.busy) return { pushed: 0, failed: 0 };
+    this.busy = true;
+    let pushed = 0, failed = 0;
+    try {
+      while (this.queue.length) {
+        const batch = this.queue.splice(0, 25);
+        const rows = batch.map(n => this.noteToRow(n, Cloud.userId));
+        try {
+          const saved = await Cloud.pushNotes(rows);
+          const okIds = new Set((saved || []).map(r => r.id));
+          for (const n of batch) {
+            if (!okIds.has(n.id)) continue;
+            const local = state.notes.find(x => x.id === n.id) || n;
+            local.pending_sync = false;
+            local.sync_state = 'synced';
+            await NoteStore.put(local, { sync: false });
+            pushed += 1;
+          }
+          Cloud.lastError = '';
+        } catch (e) {
+          failed += batch.length;
+          Cloud.lastError = e.message || 'sync failed';
+        }
+      }
+    } finally {
+      this.busy = false;
+    }
+    updateStatus();
+    return { pushed, failed };
+  },
+
+  /* pull the account's rows and merge them under anything still pending here */
+  async pull() {
+    if (!this.enabled) return { pulled: 0 };
+    const rows = await Cloud.pullNotes();
+    const pendingIds = new Set(state.notes.filter(n => n.pending_sync).map(n => n.id));
+    let pulled = 0;
+    for (const row of rows || []) {
+      if (pendingIds.has(row.id)) continue;
+      await NoteStore.put(noteFromRow(row), { sync: false });
+      pulled += 1;
+    }
+    state.notes = await NoteStore.all();
+    return { pulled };
+  }
 };
 
 /* ------------------------------------------------------------
@@ -319,7 +378,11 @@ const state = {
   birthYear: '',
   notes: [],
   cardNote: null,
-  busy: false
+  busy: false,
+  profile: null,
+  cloudError: '',
+  editingProfile: false,
+  admin: null
 };
 
 /* ---------- small ui bits ---------- */
@@ -333,13 +396,17 @@ function toast(msg) {
 }
 
 function setScreen(name) {
-  ['log', 'vault', 'settings'].forEach(s => {
-    $('#screen-' + s).classList.toggle('hidden', s !== name);
+  ['log', 'vault', 'account', 'admin', 'settings'].forEach(s => {
+    const el = $('#screen-' + s);
+    if (el) el.classList.toggle('hidden', s !== name);
   });
-  $$('.tab').forEach(t => t.classList.toggle('is-active', t.dataset.tab === name));
+  const tabName = name === 'admin' ? 'account' : name;
+  $$('.tab').forEach(t => t.classList.toggle('is-active', t.dataset.tab === tabName));
   window.scrollTo(0, 0);
   if (name === 'vault') renderVault();
   if (name === 'settings') renderSettings();
+  if (name === 'account') renderAccount();
+  if (name === 'admin') renderAdmin();
 }
 
 /* terminal counter: digits scramble then settle */
@@ -555,7 +622,15 @@ function renderToday() {
 
 function updateStatus() {
   const el = $('#statusLine');
-  el.innerHTML = `${state.notes.length} note${state.notes.length === 1 ? '' : 's'} · <b>${Sync.enabled ? 'synced' : 'local'}</b>`;
+  const pending = state.notes.filter(n => n.pending_sync).length;
+  const mode = !Sync.enabled ? 'local' : (pending ? 'pending ' + pending : 'synced');
+  el.innerHTML = `${state.notes.length} note${state.notes.length === 1 ? '' : 's'} · <b>${mode}</b>`;
+  const notice = $('#logNotice');
+  if (notice) {
+    notice.textContent = Sync.enabled
+      ? 'synced to your account · the vault owner can see all logs'
+      : 'local to this browser until you sign in · the vault owner can see all logs';
+  }
 }
 
 /* ---------- vault ---------- */
@@ -614,6 +689,9 @@ function renderVault() {
 
 /* ---------- settings ---------- */
 function renderSettings() {
+  const st = $('#aboutStorage'), sy = $('#aboutSync');
+  if (st) st.textContent = Sync.enabled ? 'IndexedDB + cloud' : 'IndexedDB · local';
+  if (sy) sy.textContent = !Cloud.configured ? 'not set up' : (Sync.enabled ? (state.notes.some(n => n.pending_sync) ? 'pending' : 'on') : 'signed out');
   $('#handleInput').value = state.handle;
   $('#birthYearInput').value = state.birthYear || '';
   const bytes = state.notes.reduce((s, n) => s + JSON.stringify(n).length, 0);
@@ -714,6 +792,8 @@ async function boot() {
   state.birthYear = await NoteStore.getMeta('birth_year', '');
   state.notes = await NoteStore.all();
 
+  await bootCloud();
+
   $('#logBtn').addEventListener('click', logNote);
   $('#serialInput').addEventListener('keydown', e => { if (e.key === 'Enter') logNote(); });
   $$('.tab').forEach(t => t.addEventListener('click', () => setScreen(t.dataset.tab)));
@@ -758,6 +838,10 @@ async function boot() {
   $('#cardClose').addEventListener('click', closeCard);
   $('#cardModal').addEventListener('click', e => { if (e.target.id === 'cardModal') closeCard(); });
 
+  $('#adminBtn').addEventListener('click', () => setScreen('admin'));
+  $('#adminBack').addEventListener('click', () => setScreen('account'));
+  $('#adminFilter').addEventListener('change', () => renderAdmin());
+
   renderToday();
   updateStatus();
   setScreen('log');
@@ -766,12 +850,282 @@ async function boot() {
 document.addEventListener('DOMContentLoaded', boot);
 
 /* ------------------------------------------------------------
+   6. cloud: account, onboarding, admin
+   ------------------------------------------------------------ */
+function noteFromRow(row) {
+  const t = Date.parse(row.client_logged_at) || Date.now();
+  return {
+    id: row.id,
+    schema: SCHEMA,
+    serial_raw: row.serial,
+    serial: row.serial,
+    prefix: row.prefix || '',
+    number: row.number || '',
+    digits: row.number || '',
+    denomination: row.denomination,
+    direction: row.direction,
+    tag: row.tag || '',
+    grade: row.grade,
+    patterns: [],
+    reason: row.reason,
+    client_logged_at: t,
+    ts: t,
+    day: dayKey(t),
+    repeat_of: null,
+    seen_count: row.seen_count || 1,
+    crossed_paths: [],
+    pending_sync: false,
+    sync_state: 'synced',
+    updated_at: t,
+    device_id: ''
+  };
+}
+
+async function bootCloud() {
+  Cloud.loadSession();
+  const fresh = Cloud.captureRedirect();
+  if (!Cloud.configured || !Cloud.signedIn) { state.profile = null; return; }
+  try {
+    await Cloud.fetchUser();
+    state.profile = await Cloud.getProfile();
+    if (state.profile && state.profile.birth_year && !state.birthYear) {
+      state.birthYear = String(state.profile.birth_year);
+      await NoteStore.setMeta('birth_year', state.birthYear);
+    }
+    await Sync.pull();
+    await Sync.flush();
+    state.cloudError = '';
+  } catch (e) {
+    state.cloudError = e.message || 'sync failed';
+    if (e && e.status === 401) Cloud.saveSession(null);
+  }
+  if (fresh) toast(Cloud.signedIn ? 'signed in' : 'link expired, try again');
+}
+
+function profileFormHTML(p) {
+  return `
+    <label class="field-label" for="onName">name</label>
+    <input id="onName" class="tag-input" type="text" maxlength="40" placeholder="your name" value="${escapeHtml((p && p.display_name) || '')}">
+    <label class="field-label" for="onDob" style="margin-top:12px">date of birth</label>
+    <input id="onDob" class="tag-input" type="date" value="${p && p.birth_year ? p.birth_year + '-01-01' : ''}">
+    <label class="field-label" for="onCity" style="margin-top:12px">city</label>
+    <input id="onCity" class="tag-input" type="text" maxlength="40" placeholder="city" value="${escapeHtml((p && p.city) || '')}">
+    <button type="button" class="log-btn small" id="onSave" style="margin-top:12px">SAVE PROFILE</button>
+    ${state.editingProfile ? '<button type="button" class="ghost-btn" id="onCancel" style="margin-top:8px">CANCEL</button>' : ''}
+    <div class="hint" id="onHint">only the birth year is kept, it lifts a matching serial to Rare</div>`;
+}
+
+function wireProfileForm() {
+  const save = $('#onSave');
+  if (!save) return;
+  save.addEventListener('click', async () => {
+    const name = $('#onName').value.trim();
+    const dob = $('#onDob').value;
+    const city = $('#onCity').value.trim();
+    const hint = $('#onHint');
+    if (!name) { hint.textContent = 'a name, so the vault knows whose it is'; hint.classList.add('warn'); return; }
+    const year = dob ? parseInt(dob.slice(0, 4), 10) : null;
+    save.disabled = true;
+    hint.classList.remove('warn');
+    hint.textContent = 'saving...';
+    try {
+      const saved = await Cloud.saveProfile({
+        display_name: name,
+        birth_year: year || null,
+        city: city || null
+      });
+      state.profile = saved || Object.assign({}, state.profile, { display_name: name, birth_year: year, city });
+      if (year) { state.birthYear = String(year); await NoteStore.setMeta('birth_year', state.birthYear); }
+      state.editingProfile = false;
+      toast('profile saved');
+      renderAccount();
+    } catch (e) {
+      hint.textContent = 'could not save: ' + (e.message || 'try again');
+      hint.classList.add('warn');
+      save.disabled = false;
+    }
+  });
+  const cancel = $('#onCancel');
+  if (cancel) cancel.addEventListener('click', () => { state.editingProfile = false; renderAccount(); });
+}
+
+function renderAccount() {
+  const body = $('#accountBody');
+  const sync = $('#syncBody');
+  const adminPanel = $('#adminPanel');
+  if (!body || !sync || !adminPanel) return;
+
+  const notice = "<p class=\"notice\">Notes are saved to the vault owner's database once you sign in, and the owner can see all logs.</p>";
+  const pending = state.notes.filter(n => n.pending_sync).length;
+
+  if (!Cloud.configured) {
+    adminPanel.classList.add('hidden');
+    body.innerHTML = notice + `
+      <div class="acct-state">sign-in is not set up yet</div>
+      <div class="hint">the app works fully on this device. sync switches on as soon as the Supabase key is added.</div>`;
+    sync.innerHTML = `
+      <div class="acct-row"><span>mode</span><b>local only</b></div>
+      <div class="acct-row"><span>notes on this device</span><b>${state.notes.length}</b></div>`;
+    return;
+  }
+
+  if (!Cloud.signedIn) {
+    adminPanel.classList.add('hidden');
+    body.innerHTML = notice + `
+      <label class="field-label" for="signEmail">email</label>
+      <input id="signEmail" class="tag-input" type="email" inputmode="email" autocomplete="email" autocapitalize="off" placeholder="you@gmail.com">
+      <button type="button" class="log-btn small" id="signBtn" style="margin-top:10px">SEND SIGN-IN LINK</button>
+      <div class="hint" id="signHint">a one-time link, no password</div>`;
+    sync.innerHTML = `
+      <div class="acct-row"><span>mode</span><b>local only</b></div>
+      <div class="acct-row"><span>notes on this device</span><b>${state.notes.length}</b></div>
+      <div class="hint">nothing leaves this browser until you sign in.</div>`;
+    $('#signBtn').addEventListener('click', async () => {
+      const email = $('#signEmail').value.trim();
+      const hint = $('#signHint');
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        hint.textContent = 'that does not look like an email';
+        hint.classList.add('warn');
+        return;
+      }
+      $('#signBtn').disabled = true;
+      hint.classList.remove('warn');
+      hint.textContent = 'sending the link...';
+      try {
+        await Cloud.sendMagicLink(email);
+        hint.textContent = 'link sent to ' + email + ' · open it on this device';
+      } catch (e) {
+        hint.textContent = 'could not send it: ' + (e.message || 'try again');
+        hint.classList.add('warn');
+      }
+      $('#signBtn').disabled = false;
+    });
+    return;
+  }
+
+  const p = state.profile || {};
+  const complete = !!(p.display_name && p.city);
+  adminPanel.classList.toggle('hidden', !p.is_admin);
+
+  if (!complete || state.editingProfile) {
+    body.innerHTML = notice + `
+      <div class="acct-state">signed in as ${escapeHtml(p.email || Cloud.email || '')}</div>
+      <div class="hint" style="margin-bottom:12px">one short form and the vault is yours.</div>` + profileFormHTML(p);
+    wireProfileForm();
+  } else {
+    body.innerHTML = notice + `
+      <div class="acct-row"><span>name</span><b>${escapeHtml(p.display_name)}</b></div>
+      <div class="acct-row"><span>email</span><b>${escapeHtml(p.email || Cloud.email || '')}</b></div>
+      <div class="acct-row"><span>born</span><b>${p.birth_year || 'not set'}</b></div>
+      <div class="acct-row"><span>city</span><b>${escapeHtml(p.city)}</b></div>
+      <button type="button" class="ghost-btn" id="editProfile" style="margin-top:10px">EDIT PROFILE</button>
+      <button type="button" class="ghost-btn danger" id="signOutBtn">SIGN OUT</button>`;
+    $('#editProfile').addEventListener('click', () => { state.editingProfile = true; renderAccount(); });
+    $('#signOutBtn').addEventListener('click', async () => {
+      await Cloud.signOut();
+      state.profile = null;
+      state.admin = null;
+      updateStatus();
+      renderAccount();
+      toast('signed out, notes stay on this device');
+    });
+  }
+
+  sync.innerHTML = `
+    <div class="acct-row"><span>mode</span><b>${pending ? 'pending ' + pending : 'synced'}</b></div>
+    <div class="acct-row"><span>notes on this device</span><b>${state.notes.length}</b></div>
+    <div class="acct-row"><span>account</span><b>${escapeHtml(p.email || Cloud.email || '')}</b></div>
+    ${state.cloudError || Cloud.lastError ? '<div class="hint warn">' + escapeHtml(state.cloudError || Cloud.lastError) + '</div>' : ''}
+    <button type="button" class="ghost-btn" id="syncNow" style="margin-top:10px">SYNC NOW</button>`;
+  $('#syncNow').addEventListener('click', async () => {
+    const btn = $('#syncNow');
+    btn.disabled = true;
+    try {
+      const out = await Sync.flush();
+      await Sync.pull();
+      state.cloudError = '';
+      renderAccount();
+      updateStatus();
+      toast(out.failed ? 'some notes are still pending' : 'synced');
+    } catch (e) {
+      state.cloudError = e.message || 'sync failed';
+      renderAccount();
+      toast('sync failed, notes stay here');
+    }
+  });
+}
+
+async function renderAdmin() {
+  const users = $('#adminUsers');
+  const notes = $('#adminNotes');
+  const filter = $('#adminFilter');
+  const allowed = !!(state.profile && state.profile.is_admin);
+
+  if (!allowed) {
+    $('#adminUserCount').textContent = '';
+    $('#adminNoteCount').textContent = '';
+    filter.innerHTML = '';
+    filter.style.display = 'none';
+    const fl = document.querySelector('label[for="adminFilter"]');
+    if (fl) fl.style.display = 'none';
+    users.innerHTML = '<div class="denied">access denied</div>';
+    notes.innerHTML = '<div class="denied">this view belongs to the vault owner.</div>';
+    return;
+  }
+
+  filter.style.display = '';
+  const filterLabel = document.querySelector('label[for="adminFilter"]');
+  if (filterLabel) filterLabel.style.display = '';
+  users.innerHTML = '<div class="hint" style="margin:0">loading...</div>';
+  try {
+    const [profiles, rows] = await Promise.all([Cloud.adminProfiles(), Cloud.adminNotes()]);
+    state.admin = { profiles: profiles || [], notes: rows || [] };
+  } catch (e) {
+    users.innerHTML = '<div class="denied">could not load: ' + escapeHtml(e.message || 'error') + '</div>';
+    notes.innerHTML = '';
+    return;
+  }
+
+  const { profiles, notes: allNotes } = state.admin;
+  const counts = {};
+  allNotes.forEach(r => { counts[r.user_id] = (counts[r.user_id] || 0) + 1; });
+
+  users.innerHTML = profiles.length ? profiles.map(p => `
+    <div class="admin-user">
+      <span class="au-name">${escapeHtml(p.display_name || 'no name yet')}${p.is_admin ? '<span class="au-tag">owner</span>' : ''}</span>
+      <span class="au-meta">${escapeHtml(p.email || '')} · ${p.city ? escapeHtml(p.city) : 'no city'} · ${counts[p.id] || 0} note${(counts[p.id] || 0) === 1 ? '' : 's'}</span>
+    </div>`).join('') : '<div class="empty">no accounts yet.</div>';
+  $('#adminUserCount').textContent = profiles.length + ' total';
+
+  const current = filter.value || '';
+  filter.innerHTML = '<option value="">all accounts</option>' + profiles.map(p =>
+    `<option value="${p.id}">${escapeHtml(p.display_name || p.email || p.id)}</option>`).join('');
+  filter.value = current;
+
+  const label = id => {
+    const p = profiles.find(x => x.id === id);
+    return p ? (p.display_name || p.email || id) : id.slice(0, 8);
+  };
+  const shown = current ? allNotes.filter(r => r.user_id === current) : allNotes;
+  $('#adminNoteCount').textContent = shown.length + ' entries';
+  notes.innerHTML = shown.length ? shown.map(r => `
+    <div class="admin-note">
+      <span class="an-l">₹${r.denomination}</span>
+      <span>
+        <span class="li-s">${escapeHtml(r.serial)}</span>
+        <span class="li-t">${escapeHtml(label(r.user_id))} · ${fmtDateFull(Date.parse(r.client_logged_at))} · ${r.direction}${r.tag ? ' · ' + escapeHtml(r.tag) : ''}</span>
+      </span>
+      <span class="li-g g-${String(r.grade).toLowerCase()}">${r.grade}</span>
+    </div>`).join('') : '<div class="empty">no notes logged yet.</div>';
+}
+
+/* ------------------------------------------------------------
    5. note card — 1080 x 1920 canvas
    ------------------------------------------------------------ */
 const CARD_W = 1080;
 const CARD_H = 1920;
-const GRADE_COLOR = { Common: '#7f9a91', Clean: '#8dffd9', Rare: '#ffd479', Mythic: '#ff7ad9' };
-const MONO = '"SFMono-Regular", ui-monospace, Menlo, "DejaVu Sans Mono", monospace';
+const GRADE_COLOR = { Common: '#5b6d5d', Clean: '#146b3f', Rare: '#9c5f0a', Mythic: '#b3125f' };
+const MONO = '"Century Schoolbook L", "Bitstream Charter", Georgia, "Noto Serif", "DejaVu Serif", serif';
 
 function spacedText(ctx, text, x, y, spacing, align = 'center') {
   const chars = [...text];
@@ -811,170 +1165,192 @@ function drawCard(note, handle) {
   canvas.height = CARD_H;
   const ctx = canvas.getContext('2d');
 
-  // background
-  ctx.fillStyle = '#050505';
+  const INK = '#0b3d2c';
+  const INK2 = '#1a5a44';
+  const PAPER = '#efe6cf';
+  const MAG = '#b3125f';
+
+  // paper ground
+  ctx.fillStyle = PAPER;
   ctx.fillRect(0, 0, CARD_W, CARD_H);
 
-  // faint mint glow at the top
-  const glow = ctx.createRadialGradient(CARD_W / 2, -120, 40, CARD_W / 2, -120, 900);
-  glow.addColorStop(0, 'rgba(61,255,192,0.10)');
-  glow.addColorStop(1, 'rgba(61,255,192,0)');
-  ctx.fillStyle = glow;
+  // paper fibres
+  ctx.fillStyle = 'rgba(11,61,44,0.055)';
+  for (let y = 0; y < CARD_H; y += 9) {
+    for (let x = (y / 9) % 2 ? 4 : 0; x < CARD_W; x += 9) ctx.fillRect(x, y, 1.3, 1.3);
+  }
+
+  // guilloche hatching, both diagonals, with a magenta pass
+  ctx.lineWidth = 1;
+  for (let x = -CARD_H; x < CARD_W; x += 11) {
+    ctx.strokeStyle = 'rgba(11,61,44,0.05)';
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + CARD_H, CARD_H); ctx.stroke();
+  }
+  for (let x = 0; x < CARD_W + CARD_H; x += 44) {
+    ctx.strokeStyle = 'rgba(179,18,95,0.05)';
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x - CARD_H, CARD_H); ctx.stroke();
+  }
+
+  // aged edges
+  const vg = ctx.createRadialGradient(CARD_W / 2, CARD_H * 0.34, 260, CARD_W / 2, CARD_H * 0.5, 1240);
+  vg.addColorStop(0, 'rgba(255,255,255,0.20)');
+  vg.addColorStop(1, 'rgba(120,86,32,0.11)');
+  ctx.fillStyle = vg;
   ctx.fillRect(0, 0, CARD_W, CARD_H);
 
-  // scanlines
-  ctx.fillStyle = 'rgba(255,255,255,0.022)';
-  for (let y = 0; y < CARD_H; y += 6) ctx.fillRect(0, y, CARD_W, 2);
+  // frames
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(44, 44, CARD_W - 88, CARD_H - 88);
+  ctx.strokeStyle = 'rgba(11,61,44,0.45)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(56, 56, CARD_W - 112, CARD_H - 112);
+  ctx.strokeStyle = 'rgba(11,61,44,0.30)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(66, 66, CARD_W - 132, CARD_H - 132);
 
-  // frame + corner ticks
-  ctx.strokeStyle = 'rgba(61,255,192,0.30)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(46, 46, CARD_W - 92, CARD_H - 92);
-  ctx.strokeStyle = '#3dffc0';
-  ctx.lineWidth = 5;
-  const t = 34, m = 46;
-  [[m, m, 1, 1], [CARD_W - m, m, -1, 1], [m, CARD_H - m, 1, -1], [CARD_W - m, CARD_H - m, -1, -1]].forEach(([x, y, sx, sy]) => {
-    ctx.beginPath();
-    ctx.moveTo(x + sx * t, y);
-    ctx.lineTo(x, y);
-    ctx.lineTo(x, y + sy * t);
-    ctx.stroke();
-  });
+  // security thread down the left inside the frame
+  ctx.save();
+  ctx.beginPath(); ctx.rect(76, 84, 12, CARD_H - 168); ctx.clip();
+  for (let y = 84, i = 0; y < CARD_H - 84; y += 27, i++) {
+    ctx.fillStyle = i % 2 ? '#e9c9d8' : MAG;
+    ctx.fillRect(76, y, 12, i % 2 ? 5 : 22);
+  }
+  ctx.restore();
 
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
 
   // header
-  ctx.fillStyle = '#3dffc0';
-  ctx.font = `700 34px ${MONO}`;
-  spacedText(ctx, 'NOTE VAULT', CARD_W / 2, 168, 16);
-  ctx.fillStyle = '#5f7d73';
-  ctx.font = `400 20px ${MONO}`;
-  spacedText(ctx, 'VAULT LEDGER · NOTE CARD', CARD_W / 2, 212, 7);
+  ctx.font = `700 46px ${MONO}`;
+  const t1 = 'NOTE', t2 = 'VAULT';
+  ctx.font = `700 46px ${MONO}`;
+  const w1 = [...t1].reduce((s, c) => s + ctx.measureText(c).width, 0) + 19 * (t1.length - 1);
+  const w2 = [...t2].reduce((s, c) => s + ctx.measureText(c).width, 0) + 19 * (t2.length - 1);
+  const hx = CARD_W / 2 - (w1 + w2) / 2;
+  ctx.fillStyle = INK;
+  spacedText(ctx, t1, hx, 262, 19, 'left');
+  ctx.fillStyle = MAG;
+  spacedText(ctx, t2, hx + w1, 262, 19, 'left');
 
-  ctx.strokeStyle = 'rgba(61,255,192,0.18)';
-  ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(110, 252); ctx.lineTo(CARD_W - 110, 252); ctx.stroke();
+  ctx.fillStyle = INK2;
+  ctx.font = `400 19px ${MONO}`;
+  spacedText(ctx, 'VAULT LEDGER · NOTE CARD', CARD_W / 2, 312, 8);
 
   // denomination
-  ctx.fillStyle = '#5f7d73';
-  ctx.font = `400 20px ${MONO}`;
-  spacedText(ctx, 'DENOMINATION', 110, 330, 7, 'left');
-  ctx.fillStyle = '#e8fff6';
-  ctx.font = `700 104px ${MONO}`;
-  ctx.fillText('₹' + note.denomination, 104, 448);
-
-  // direction pill, right of denomination
-  const pill = note.direction === 'mila' ? 'MILA · RECEIVED' : 'DIYA · SPENT';
-  ctx.font = `700 22px ${MONO}`;
-  const pw = ctx.measureText(pill).width + 44;
-  ctx.strokeStyle = note.direction === 'mila' ? 'rgba(61,255,192,0.55)' : 'rgba(255,178,122,0.55)';
-  ctx.fillStyle = note.direction === 'mila' ? 'rgba(61,255,192,0.08)' : 'rgba(255,178,122,0.08)';
-  const px = CARD_W - 110 - pw;
-  ctx.beginPath();
-  if (ctx.roundRect) { ctx.roundRect(px, 392, pw, 56, 12); } else { ctx.rect(px, 392, pw, 56); }
-  ctx.fill(); ctx.stroke();
-  ctx.fillStyle = note.direction === 'mila' ? '#3dffc0' : '#ffb27a';
+  ctx.fillStyle = INK2;
+  ctx.font = `400 18px ${MONO}`;
+  spacedText(ctx, 'DENOMINATION', CARD_W / 2, 470, 8);
+  ctx.fillStyle = INK;
+  ctx.font = `700 150px ${MONO}`;
   ctx.textAlign = 'center';
-  ctx.fillText(pill, px + pw / 2, 428);
-  ctx.textAlign = 'left';
+  ctx.fillText('₹' + note.denomination, CARD_W / 2, 606);
 
   // serial
-  ctx.fillStyle = '#5f7d73';
-  ctx.font = `400 20px ${MONO}`;
-  spacedText(ctx, 'SERIAL NUMBER', 110, 580, 7, 'left');
-  const serialSize = fitFont(ctx, note.serial, 840, 92, '700', 14);
-  ctx.fillStyle = '#3dffc0';
-  ctx.shadowColor = 'rgba(61,255,192,0.35)';
-  ctx.shadowBlur = 26;
+  ctx.fillStyle = INK2;
+  ctx.font = `400 18px ${MONO}`;
+  spacedText(ctx, 'SERIAL NUMBER', CARD_W / 2, 742, 8);
+  const serialSize = fitFont(ctx, note.serial, 820, 92, '700', 14);
+  ctx.fillStyle = INK;
   ctx.font = `700 ${serialSize}px ${MONO}`;
-  spacedText(ctx, note.serial, CARD_W / 2, 700, 14);
-  ctx.shadowBlur = 0;
+  spacedText(ctx, note.serial, CARD_W / 2, 848, 14);
 
-  // grade stamp
-  const gradeColor = GRADE_COLOR[note.grade] || '#7f9a91';
+  // grade stamp, double ruled, inked and tilted
+  const gradeColor = GRADE_COLOR[note.grade] || INK2;
   ctx.save();
-  ctx.translate(CARD_W / 2, 860);
+  ctx.translate(CARD_W / 2, 980);
   ctx.rotate(-6 * Math.PI / 180);
-  ctx.font = `700 66px ${MONO}`;
-  const gradeW = [...note.grade.toUpperCase()].reduce((s, c) => s + ctx.measureText(c).width, 0) + 16 * (note.grade.length - 1);
-  const bw = gradeW + 96, bh = 138;
+  ctx.font = `700 62px ${MONO}`;
+  const gradeW = [...note.grade.toUpperCase()].reduce((s, c) => s + ctx.measureText(c).width, 0) + 6 * (note.grade.length - 1);
+  const bw = gradeW + 100, bh = 140;
   ctx.strokeStyle = gradeColor;
-  ctx.lineWidth = 5;
+  ctx.lineWidth = 6;
   ctx.strokeRect(-bw / 2, -bh / 2, bw, bh);
-  ctx.lineWidth = 1;
-  ctx.strokeRect(-bw / 2 + 12, -bh / 2 + 12, bw - 24, bh - 24);
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(-bw / 2 + 14, -bh / 2 + 14, bw - 28, bh - 28);
   ctx.fillStyle = gradeColor;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  spacedText(ctx, note.grade.toUpperCase(), 0, 4, 16);
-  ctx.textAlign = 'left';
+  spacedText(ctx, note.grade.toUpperCase(), 0, 5, 6);
+  ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
   ctx.restore();
 
   // reason
-  ctx.fillStyle = '#c6e8dd';
-  ctx.font = `400 30px ${MONO}`;
-  const lines = wrapLines(ctx, note.reason, 830).slice(0, 3);
-  const startY = 986 - (lines.length - 1) * 22;
+  ctx.fillStyle = '#12452f';
+  ctx.font = `italic 400 30px ${MONO}`;
+  const lines = wrapLines(ctx, note.reason, 780).slice(0, 3);
+  const startY = 1136;
   lines.forEach((l, i) => {
     ctx.textAlign = 'center';
     ctx.fillText(l, CARD_W / 2, startY + i * 46);
-    ctx.textAlign = 'left';
   });
 
-  // meta block
-  ctx.strokeStyle = 'rgba(61,255,192,0.16)';
-  ctx.beginPath(); ctx.moveTo(110, 1110); ctx.lineTo(CARD_W - 110, 1110); ctx.stroke();
-
-  const metaY = 1170;
-  ctx.fillStyle = '#5f7d73';
-  ctx.font = `400 18px ${MONO}`;
-  spacedText(ctx, 'LOGGED', 110, metaY, 6, 'left');
-  spacedText(ctx, 'TAG', 560, metaY, 6, 'left');
-  ctx.fillStyle = '#e8fff6';
-  ctx.font = `600 30px ${MONO}`;
-  ctx.fillText(fmtDateFull(loggedAt(note)) + ' · ' + fmtTime(loggedAt(note)), 110, metaY + 44);
-  ctx.fillStyle = note.tag ? '#8dffd9' : '#3c564e';
-  ctx.fillText(note.tag ? note.tag : '—', 560, metaY + 44);
-
-  // grade scale: where this note sits
-  const scale = ['Common', 'Clean', 'Rare', 'Mythic'];
-  const trackY = 1356;
-  ctx.strokeStyle = 'rgba(61,255,192,0.14)';
+  // rule
+  ctx.strokeStyle = 'rgba(11,61,44,0.45)';
   ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(110, trackY); ctx.lineTo(CARD_W - 110, trackY); ctx.stroke();
-  ctx.font = `600 24px ${MONO}`;
+  ctx.setLineDash([3, 9]);
+  ctx.beginPath(); ctx.moveTo(280, 1310); ctx.lineTo(CARD_W - 280, 1310); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // when + flow + tag
+  const flowTxt = note.direction === 'mila' ? 'mila' : 'diya';
+  const when = fmtDateFull(loggedAt(note)) + ' · ' + fmtTime(loggedAt(note)) + ' · ' + flowTxt +
+    (note.tag ? ' · ' + note.tag : '');
+  ctx.fillStyle = INK2;
+  ctx.font = `400 19px ${MONO}`;
+  let whenSize = 19;
+  while (ctx.measureText(when).width > 780 && whenSize > 13) {
+    whenSize -= 1;
+    ctx.font = `400 ${whenSize}px ${MONO}`;
+  }
   ctx.textAlign = 'center';
+  ctx.fillText(when, CARD_W / 2, 1366, 800);
+
+  // grade scale: where this note sits in the ledger
+  const scale = ['Common', 'Clean', 'Rare', 'Mythic'];
+  const trackY = 1478;
+  ctx.strokeStyle = 'rgba(11,61,44,0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(180, trackY); ctx.lineTo(CARD_W - 180, trackY); ctx.stroke();
+  ctx.font = `700 19px ${MONO}`;
   scale.forEach((g, i) => {
-    const x = 110 + (i + 0.5) * ((CARD_W - 220) / 4);
+    const x = 180 + (i + 0.5) * ((CARD_W - 360) / 4);
     const active = g === note.grade;
-    ctx.fillStyle = active ? GRADE_COLOR[g] : '#33473f';
-    ctx.fillText(g.toUpperCase(), x, trackY - 26);
+    ctx.fillStyle = active ? GRADE_COLOR[g] : 'rgba(11,61,44,0.34)';
+    spacedText(ctx, g.toUpperCase(), x, trackY - 26, 5);
     ctx.beginPath();
-    ctx.arc(x, trackY, active ? 9 : 4, 0, Math.PI * 2);
-    ctx.fillStyle = active ? GRADE_COLOR[g] : '#33473f';
+    ctx.arc(x, trackY, active ? 8 : 3.5, 0, Math.PI * 2);
     ctx.fill();
   });
-  ctx.textAlign = 'left';
 
-  // serial fingerprint strip: a barcode derived from the serial itself
+  // serial fingerprint strip, derived from the serial itself
   let h = 0;
   for (const c of note.serial) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  ctx.fillStyle = 'rgba(61,255,192,0.22)';
+  ctx.fillStyle = 'rgba(11,61,44,0.26)';
   for (let i = 0; i < 46; i++) {
     h = (h * 1103515245 + 12345) >>> 0;
-    const barH = 18 + (h % 46);
-    ctx.fillRect(110 + i * 19, 1500 - barH, 7, barH);
+    const barH = 16 + (h % 42);
+    ctx.fillRect(180 + i * 16, 1600 - barH, 6, barH);
   }
 
-  // footer
-  ctx.fillStyle = '#3dffc0';
-  ctx.font = `700 46px ${MONO}`;
-  spacedText(ctx, handle || HANDLE_DEFAULT, CARD_W / 2, 1640, 4);
-  ctx.fillStyle = '#4a6a60';
-  ctx.font = `400 20px ${MONO}`;
-  spacedText(ctx, 'NOTEVAULT · CURRENCY NOTE LEDGER', CARD_W / 2, 1700, 5);
+  // mark, handle, footer
+  ctx.strokeStyle = 'rgba(11,61,44,0.4)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(240, 1682); ctx.lineTo(470, 1682); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(CARD_W - 470, 1682); ctx.lineTo(CARD_W - 240, 1682); ctx.stroke();
+  ctx.fillStyle = 'rgba(11,61,44,0.55)';
+  ctx.font = `400 22px ${MONO}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('❖', CARD_W / 2, 1690);
+
+  ctx.fillStyle = INK;
+  ctx.font = `700 40px ${MONO}`;
+  spacedText(ctx, handle || HANDLE_DEFAULT, CARD_W / 2, 1762, 4);
+  ctx.fillStyle = 'rgba(11,61,44,0.55)';
+  ctx.font = `400 16px ${MONO}`;
+  spacedText(ctx, 'NOTE VAULT · CURRENCY NOTE LEDGER', CARD_W / 2, 1808, 6);
+  ctx.textAlign = 'left';
 
   return canvas;
 }
