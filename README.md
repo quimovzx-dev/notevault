@@ -4,17 +4,19 @@ A currency note ledger. Log a note by denomination and serial in a few seconds, 
 
 Static site, no build step, no framework, no CDN. Plain HTML, CSS and JS.
 
-Live: https://quimovzx-dev.github.io/notevault/
+Live: https://notevaultie.vercel.app/
+
+Mirror: https://quimovzx-dev.github.io/notevault/ (GitHub Pages, same files, kept as a backup)
 
 ## What it does
 
-- **Log** — denomination, serial, MILA (received) or DIYA (spent), optional tag. About five seconds per note.
-- **Rarity** — grades on the trailing six digits only: all-same, palindrome, ascending or descending runs, 1947, 2007, repeated pairs, any four-digit year. Common, Clean, Rare, Mythic, each with a written reason.
-- **Repeat detection** — the same serial logged twice is matched and shown on a timeline with first seen and the gap.
-- **Vault** — total value, per-denomination split, count, rarest note, oldest still in hand, streak.
-- **Note card** — a 1080 × 1920 story card as a PNG.
-- **Report** — print view and CSV export. Settings also export the whole vault as JSON.
-- **Birth year** — optional; a serial containing it grades at least Rare.
+- **Log**: denomination, serial, MILA (received) or DIYA (spent), optional tag. About five seconds per note.
+- **Rarity**: grades on the trailing six digits only: all-same, palindrome, ascending or descending runs, 1947, 2007, repeated pairs, any four-digit year. Common, Clean, Rare, Mythic, each with a written reason.
+- **Repeat detection**: the same serial logged twice is matched and shown on a timeline with first seen and the gap.
+- **Vault**: total value, per-denomination split, count, rarest note, oldest still in hand, streak.
+- **Note card**: a 1080 × 1920 story card as a PNG.
+- **Report**: print view and CSV export. Settings also export the whole vault as JSON.
+- **Birth year**: optional; a serial containing it grades at least Rare.
 
 ## Files
 
@@ -33,8 +35,8 @@ Notes live in IndexedDB first. The UI never touches storage directly: `NoteStore
 
 1. Supabase → SQL Editor → paste `supabase/schema.sql` → Run. Safe to run twice.
    Then set the owner with the one-line update at the bottom of that file.
-2. Supabase → Project Settings → API → copy the **anon public** key into `config.js`.
-3. Supabase → Authentication → URL Configuration → set Site URL to the Pages URL and add it to the redirect allow list, so the magic link comes back to the app.
+2. Supabase → Project Settings → API → copy the **publishable** key into `config.js`.
+3. Supabase → Authentication → URL Configuration → put the site URL in the redirect allow list, so the magic link comes back to the app. Both the Vercel URL and the Pages URL belong there.
 
 There is no service_role key and no secret key in this site. Row level security does the gating: a signed-in user can read and write only their own notes and profile, and nobody else's. No delete policy exists for anyone.
 
