@@ -11,9 +11,23 @@ create table if not exists public.profiles (
   display_name text,
   birth_year  int,
   city        text,
-  is_admin    boolean not null default false,
   created_at  timestamptz not null default now()
 );
+
+-- ---------- owner allowlist ----------
+-- One row, one email. Nobody is an admin unless their signed-in email
+-- matches this exactly. Empty means nobody is the owner yet.
+create table if not exists public.app_config (
+  id          int primary key default 1,
+  owner_email text not null default '',
+  constraint app_config_single_row check (id = 1)
+);
+insert into public.app_config (id, owner_email) values (1, '') on conflict (id) do nothing;
+alter table public.app_config enable row level security;
+revoke all on public.app_config from anon, authenticated;
+
+-- Set the owner in one line, after the account exists:
+--   update public.app_config set owner_email = 'owner@example.com' where id = 1;
 
 -- ---------- notes ----------
 create table if not exists public.notes (
@@ -34,21 +48,25 @@ create table if not exists public.notes (
 
 create index if not exists notes_user_time_idx on public.notes (user_id, client_logged_at desc);
 
--- ---------- admin check ----------
--- security definer so a profiles policy can ask "is this user an admin"
--- without recursing into the profiles policies.
-create or replace function public.is_admin()
+-- ---------- owner check ----------
+-- security definer so a profiles policy can ask "is this the owner" without
+-- recursing into the policies, and so the allowlist stays unreadable over the API.
+create or replace function public.is_owner()
 returns boolean
 language sql
 security definer
 stable
 set search_path = public
 as $$
-  select coalesce((select p.is_admin from public.profiles p where p.id = auth.uid()), false);
+  select coalesce((
+    select lower(c.owner_email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+    from public.app_config c
+    where c.id = 1 and c.owner_email <> ''
+  ), false);
 $$;
 
-revoke all on function public.is_admin() from public;
-grant execute on function public.is_admin() to authenticated;
+revoke all on function public.is_owner() from public;
+grant execute on function public.is_owner() to anon, authenticated;
 
 -- ---------- row level security ----------
 alter table public.profiles enable row level security;
@@ -58,7 +76,7 @@ alter table public.notes    enable row level security;
 drop policy if exists profiles_select_own on public.profiles;
 create policy profiles_select_own on public.profiles
   for select to authenticated
-  using (id = auth.uid() or public.is_admin());
+  using (id = auth.uid() or public.is_owner());
 
 drop policy if exists profiles_insert_own on public.profiles;
 create policy profiles_insert_own on public.profiles
@@ -75,7 +93,7 @@ create policy profiles_update_own on public.profiles
 drop policy if exists notes_select_own on public.notes;
 create policy notes_select_own on public.notes
   for select to authenticated
-  using (user_id = auth.uid() or public.is_admin());
+  using (user_id = auth.uid() or public.is_owner());
 
 drop policy if exists notes_insert_own on public.notes;
 create policy notes_insert_own on public.notes
@@ -98,8 +116,8 @@ grant select, insert, update on public.notes    to authenticated;
 revoke delete on public.profiles, public.notes from anon, authenticated;
 
 -- ---------- first sign-in creates the profile ----------
--- The first profile ever created becomes the admin (the vault owner).
--- Everyone after that is a normal user. No email is hardcoded anywhere.
+-- Profile rows only. No role is granted here: ownership comes from the
+-- allowlist above and nowhere else, so signing up first grants nothing.
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -107,8 +125,7 @@ security definer
 set search_path = public
 as $$
 begin
-  insert into public.profiles (id, email, is_admin)
-  values (new.id, new.email, not exists (select 1 from public.profiles))
+  insert into public.profiles (id, email) values (new.id, new.email)
   on conflict (id) do nothing;
   return new;
 end;
@@ -119,10 +136,7 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
--- ---------- one-time: make an existing account the admin ----------
--- Only needed if profiles already existed before the trigger was added,
--- or if a second account signed up before the owner did.
--- Replace the email and run:
+-- ---------- one-time: name the owner ----------
+-- Run once, with the owner's address. Anyone else stays an ordinary user:
 --
---   update public.profiles set is_admin = true
---   where email = 'owner@example.com';
+--   update public.app_config set owner_email = 'owner@example.com' where id = 1;
