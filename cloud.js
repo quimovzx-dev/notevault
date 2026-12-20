@@ -93,6 +93,32 @@ const Cloud = {
     return data;
   },
 
+  _setSessionFromAuth(data) {
+    this.saveSession({
+      access_token: data.access_token,
+      refresh_token: data.refresh_token || '',
+      expires_at: Date.now() + (data.expires_in || 3600) * 1000 - 5000,
+      user: data.user ? { id: data.user.id, email: data.user.email } : { id: null, email: '' }
+    });
+  },
+
+  async signInPassword(email, password) {
+    const data = await this.authPost('/auth/v1/token?grant_type=password', { email, password });
+    this._setSessionFromAuth(data);
+    return data;
+  },
+
+  /* returns { session: true } when signed in, { session: false } when the
+     project still wants the address confirmed by email first */
+  async signUp(email, password) {
+    const data = await this.authPost('/auth/v1/signup', { email, password });
+    if (data && data.access_token) {
+      this._setSessionFromAuth(data);
+      return { session: true, user: data.user || null };
+    }
+    return { session: false, user: (data && data.user) || null };
+  },
+
   async sendMagicLink(email) {
     const redirect = NV_CONFIG.AUTH_REDIRECT || (location.origin + location.pathname);
     const q = '?redirect_to=' + encodeURIComponent(redirect);
