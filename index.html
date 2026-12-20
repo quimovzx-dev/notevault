@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050505">
+<meta name="description" content="Note Vault - log currency notes by serial, grade their rarity, keep the ledger.">
+<title>Note Vault</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="scanlines" aria-hidden="true"></div>
+<div class="vignette" aria-hidden="true"></div>
+
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">▚</span>
+      <span class="brand-name">NOTE<span class="accent">VAULT</span></span>
+    </div>
+    <div class="status" id="statusLine">ledger · local</div>
+  </header>
+
+  <!-- ============ LOG ============ -->
+  <main class="screen" id="screen-log">
+    <div class="panel">
+      <div class="panel-label"><span class="idx">01</span> denomination</div>
+      <div class="denom-grid" id="denomGrid"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-label"><span class="idx">02</span> serial</div>
+      <div class="serial-wrap">
+        <input id="serialInput" class="serial-input" type="text" inputmode="text"
+               autocomplete="off" autocapitalize="characters" autocorrect="off"
+               spellcheck="false" maxlength="16" placeholder="7AB 123456"
+               aria-label="Note serial number">
+      </div>
+      <div class="hint" id="serialHint">prefix + 6 digits, exactly as printed</div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-label"><span class="idx">03</span> flow</div>
+      <div class="flow-toggle" id="flowToggle">
+        <button type="button" class="flow-btn is-active" data-flow="mila">MILA<span>received</span></button>
+        <button type="button" class="flow-btn" data-flow="diya">DIYA<span>spent</span></button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-label"><span class="idx">04</span> tag <span class="opt">optional</span></div>
+      <div class="tag-row" id="tagRow"></div>
+      <input id="tagInput" class="tag-input" type="text" maxlength="24"
+             placeholder="canteen, mummy ne diye..." aria-label="Tag">
+    </div>
+
+    <button type="button" class="log-btn" id="logBtn">LOG NOTE</button>
+
+    <div class="result hidden" id="resultPanel" aria-live="polite"></div>
+
+    <div class="today" id="todayLine"></div>
+  </main>
+
+  <!-- ============ VAULT ============ -->
+  <main class="screen hidden" id="screen-vault">
+    <div class="stat-grid" id="statGrid"></div>
+
+    <button type="button" class="ghost-btn" id="vaultPrintBtn">PRINT / SAVE AS PDF</button>
+
+    <div class="panel">
+      <div class="panel-label"><span class="idx">A</span> by denomination</div>
+      <div class="denom-bars" id="denomBars"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-label"><span class="idx">B</span> ledger <span class="opt" id="ledgerCount"></span></div>
+      <div class="ledger" id="ledgerList"></div>
+    </div>
+  </main>
+
+  <!-- ============ SETTINGS ============ -->
+  <main class="screen hidden" id="screen-settings">
+    <div class="panel">
+      <div class="panel-label"><span class="idx">01</span> identity</div>
+      <label class="field-label" for="handleInput">handle on the note card</label>
+      <input id="handleInput" class="tag-input" type="text" maxlength="24" placeholder="@quimovzx">
+      <div class="hint">printed on every card you export</div>
+
+      <label class="field-label" for="birthYearInput" style="margin-top:14px">birth year <span class="opt">optional</span></label>
+      <input id="birthYearInput" class="tag-input" type="text" inputmode="numeric" maxlength="4" placeholder="yyyy">
+      <div class="hint">a serial containing this year grades at least Rare</div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-label"><span class="idx">02</span> data</div>
+      <button type="button" class="ghost-btn" id="exportBtn">EXPORT ALL DATA (.JSON)</button>
+      <button type="button" class="ghost-btn" id="csvBtn">EXPORT LEDGER (.CSV)</button>
+      <button type="button" class="ghost-btn" id="printBtn">PRINT / SAVE AS PDF</button>
+      <button type="button" class="ghost-btn danger" id="clearBtn">CLEAR ALL NOTES</button>
+      <div class="hint" id="dataHint">stored in this browser only</div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-label"><span class="idx">03</span> about</div>
+      <div class="about">
+        <div><span>app</span><b>Note Vault v1</b></div>
+        <div><span>storage</span><b>IndexedDB · local</b></div>
+        <div><span>sync</span><b>off</b></div>
+        <div><span>crossed paths</span><b>reserved</b></div>
+      </div>
+    </div>
+  </main>
+
+  <nav class="tabbar" id="tabbar">
+    <button type="button" class="tab is-active" data-tab="log"><span class="tab-glyph">▸</span>LOG</button>
+    <button type="button" class="tab" data-tab="vault"><span class="tab-glyph">▤</span>VAULT</button>
+    <button type="button" class="tab" data-tab="settings"><span class="tab-glyph">⚙</span>SETTINGS</button>
+  </nav>
+</div>
+
+<!-- ============ PRINT REPORT ============ -->
+<section id="printSheet" aria-hidden="true"></section>
+
+<!-- ============ NOTE CARD ============ -->
+<div class="modal hidden" id="cardModal" role="dialog" aria-modal="true" aria-label="Note card">
+  <div class="modal-inner">
+    <div class="modal-head">
+      <span class="panel-label"><span class="idx">CARD</span> 1080 × 1920</span>
+      <button type="button" class="icon-btn" id="cardClose" aria-label="Close">✕</button>
+    </div>
+    <div class="card-preview" id="cardPreview"></div>
+    <div class="modal-actions">
+      <button type="button" class="log-btn small" id="cardShare">SHARE</button>
+      <button type="button" class="ghost-btn" id="cardDownload">DOWNLOAD PNG</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
