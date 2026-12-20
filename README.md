@@ -32,12 +32,19 @@ Notes live in IndexedDB first. The UI never touches storage directly: `NoteStore
 ## Turning sync on
 
 1. Supabase → SQL Editor → paste `supabase/schema.sql` → Run. Safe to run twice.
+   Then set the owner with the one-line update at the bottom of that file.
 2. Supabase → Project Settings → API → copy the **anon public** key into `config.js`.
 3. Supabase → Authentication → URL Configuration → set Site URL to the Pages URL and add it to the redirect allow list, so the magic link comes back to the app.
 
-There is no service_role key in this site. Row level security does the gating: a signed-in user can read and write only their own notes and profile, and a profile with `is_admin` can read everything. No delete policy exists for anyone.
+There is no service_role key and no secret key in this site. Row level security does the gating: a signed-in user can read and write only their own notes and profile, and nobody else's. No delete policy exists for anyone.
 
-The first profile ever created becomes the admin, via a trigger on `auth.users`. To promote an existing account instead, run the one-line `update` at the bottom of `schema.sql`.
+The owner is an explicit allowlist, not whoever signs up first. One row in `public.app_config` holds one email address, and the read policies ask a security definer function whether the signed-in user's email matches it. Set it once, after the account exists:
+
+```sql
+update public.app_config set owner_email = 'owner@example.com' where id = 1;
+```
+
+Until that runs, nobody is the owner. The allowlist table itself cannot be read or written through the API by anyone.
 
 ## Local run
 
