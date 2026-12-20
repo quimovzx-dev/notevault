@@ -219,6 +219,16 @@ const Cloud = {
       '&order=client_logged_at.asc');
   },
 
+  /* the owner allowlist lives in the database, not in the client */
+  async amIOwner() {
+    if (!this.signedIn) return false;
+    try {
+      return (await this.rest('/rpc/is_owner', { method: 'POST', body: '{}' })) === true;
+    } catch (e) {
+      return false;
+    }
+  },
+
   async adminProfiles() {
     return this.rest('/' + NV_CONFIG.TABLES.profiles + '?select=*&order=created_at.asc');
   },
